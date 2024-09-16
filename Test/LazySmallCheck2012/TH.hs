@@ -22,40 +22,48 @@ simpleCon (RecC c vts)     = (c, [ t | (_, s, t) <- vts ])
 simpleCon (InfixC t0 c t1) = (c, map snd [t0, t1])
 simpleCon _ = error "simpleCon: Unsupported datatype"
 
+unwrapTvar (PlainTV  n _)   = n
+unwrapTvar (KindedTV n k _) = n
+
+applyClass :: Name -> [Name] -> [Type]
+applyClass cls tvars = [ AppT (ConT cls) (VarT tv) | tv <- tvars ]
+
 -- | Deriving a `Serial` instance
 deriveSerial :: Name -> DecsQ
 deriveSerial tname = do
-  TyConI (DataD _ _ tvars tconstrs _) <- reify tname
+  TyConI (DataD _ _ tvars _ tconstrs _) <- reify tname
+  let tvars' = map unwrapTvar tvars
   when (null tconstrs) $ fail "deriveSerial: Empty datatype."
   template <- [d| instance Serial THole where
                     series = thole
               |]
   -- Change instance name
-  let instName (AppT serial _) = appT (return serial) $ 
-         foldl1 appT (conT tname : [ varT tv | PlainTV tv <- tvars ])
+  let instName (AppT serial _) = appT (return serial) $
+         foldl1 appT (conT tname : [ varT tv | tv <- tvars' ])
       instName x = return x
   -- Change instance contexts
-  let instCtx (InstanceD _ name@(AppT (ConT serial) _) decls) = instanceD
-         (return [ ClassP serial [VarT tv] | PlainTV tv <- tvars ])
+  let instCtx (InstanceD _ _ name@(AppT (ConT serial) _) decls) = instanceD
+         (return (applyClass serial tvars'))
          (return name) (map return decls)
       instCtx x = return x
   -- Change instance function body
   let union xs ys = [| $xs \/ $ys |]
-  let body = normalB $ foldr1 union 
+  let body = normalB $ foldr1 union
          [ appE (varE $ mkName $ "cons" ++ show (length ts)) (conE c)
          | (c, ts) <- map simpleCon tconstrs ]
   let instFunc (ValD seriesF _ _) = valD (return seriesF) body []
       instFunc x = return x
   -- Perform transformations
-  transformBiM instName template >>= 
+  transformBiM instName template >>=
     transformBiM instCtx >>=
     transformBiM instFunc
 
 -- | Deriving a `Argument` instance
 deriveArgument :: Name -> DecsQ
 deriveArgument tname = do
-  TyConI (DataD _ _ tvars tconstrs _) <- reify tname
-  let tconstrs' = map simpleCon tconstrs
+  TyConI (DataD _ _ tvars _ tconstrs _) <- reify tname
+  let tconstrs' = map simpleCon  tconstrs
+      tvars'    = map unwrapTvar tvars
   when (null tconstrs) $ fail "deriveSerial: Empty datatype."
   template <- [d| instance Argument THole where
                     type Base THole = THole
@@ -63,21 +71,25 @@ deriveArgument tname = do
                     fromBase _ = thole
               |]
   -- Change instance name
-  let tfullname = foldl1 appT (conT tname : [ varT tv | PlainTV tv <- tvars ])
+  let tfullname = foldl1 appT (conT tname : [ varT tv | tv <- tvars' ])
   let instName (AppT argument _) = appT (return argument) tfullname
       instName x = return x
   -- Change instance contexts
-  let instCtx (InstanceD _ name@(AppT (ConT argument) _) decls) = instanceD
-         (return [ ClassP argument [VarT tv] | PlainTV tv <- tvars ])
+  let instCtx (InstanceD _ _ name@(AppT (ConT argument) _) decls) = instanceD
+         (return (applyClass argument tvars'))
          (return name) (map return decls)
       instCtx x = return x
   -- Change instance of Base
-  let unitT = [t| () |]
+  let unitT = [t| () |] :: Q Type
   let sumT t0 t1 = [t| Either $(t0) $(t1) |]
   let proT t0 t1 = [t| ($(t0), $(t1)) |]
-  let instBase (TySynInstD base (TySynEqn _ _)) =
-        tySynInstD base
-          (tySynEqn [tfullname]
+  let instBase (TySynInstD (TySynEqn _ (AppT base _) _)) =
+        tySynInstD
+          (tySynEqn
+            (if null tvars'
+                then Nothing
+                else Just (map (flip PlainTV ()) tvars'))
+            (appT (pure base) tfullname)
             (foldr sumT unitT
              [ foldr proT unitT [ [t| BaseCast $(return t) |] | t <- ts ]
              | (c, ts) <- tconstrs' ]))
@@ -89,7 +101,7 @@ deriveArgument tname = do
       buildBaseE n vs = [| Right $(buildBaseE (n - 1) vs) |]
   let instTo (FunD to _) | "toBase" `isSuffixOf` show to = funD to
         [ do vs <- mapM (const $ newName "x") ts
-             let lhs = ConP c $ map VarP vs
+             let lhs = ConP c [] $ map VarP vs
              clause [return lhs] (normalB (buildBaseE i vs)) []
         | (i, (c, ts)) <- zip [0..] tconstrs' ]
       instTo x = return x
@@ -104,9 +116,9 @@ deriveArgument tname = do
              clause [buildBaseP i vs] (normalB rhs) []
         | (i, (c, ts)) <- zip [0..] tconstrs' ]
       instFrom x = return x
-  transformBiM instName template >>= 
+  transformBiM instName template >>=
     transformBiM instCtx >>=
-    transformBiM instFrom >>= 
+    transformBiM instFrom >>=
     transformBiM instTo >>=
     transformBiM instBase
 

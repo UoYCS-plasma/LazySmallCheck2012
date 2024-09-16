@@ -1,4 +1,4 @@
-dist
+dist*
 cabal-dev
 *.o
 *.hi
@@ -6,3 +6,4 @@ cabal-dev
 *.chs.h
 *~
 *.swp
+/result*

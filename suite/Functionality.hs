@@ -2,6 +2,7 @@
              DeriveFunctor, TypeFamilies, TemplateHaskell #-}
 {-# OPTIONS_GHC -ignore-dot-ghci #-}
 
+import Control.Applicative
 import Control.Exception
 import Control.Monad
 import Data.Data
@@ -13,9 +14,6 @@ import Test.LazySmallCheck2012.Core
 import Test.LazySmallCheck2012.FunctionalValues
 import Test.LazySmallCheck2012.TH
 
-main = do mapM_ runTest suite
-          putStrLn "\nSuite: Test suite complete."
-
 runTest (Test str t v d) = do putStrLn $ "\n## Test '" ++ str ++ "': "
                               expect v $ mapM_ (`depthCheck` t) [0..d]
                               putStrLn $ "## Test response correct."
@@ -26,10 +24,6 @@ expect False = either (\(SomeException _) -> return ()) (const exitFailure) <=< 
 
 data Test = forall a. (Data a, Typeable a, Testable a) => 
             Test String a Bool Depth
-
-suite = [ test1, test2, test3, test4, test5, test6, test7, test8
-        , test9, test10, test11a, test11b, test11c
-        , test12a, test12b, test12c, test13, test14a, test14b ]
 
 ------------------------------------------------------------------------------------
 
@@ -129,7 +123,7 @@ instance Argument Peano where
 
 test8 = Test "foldr1 is the same as foldl1"
         (\f xs -> let typ = f :: Peano -> Peano -> Peano
-                  in (not.null) xs ==> (foldr1 f xs == foldl1 f xs))
+                  in (not.null) (xs :: [Peano]) ==> (foldr1 f xs == foldl1 f xs))
         False 5
         
 ----------------------------------------------------------------------
@@ -191,8 +185,19 @@ Emit x p +++ q        = Emit x (p +++ q)
 p        +++ Emit x q = Emit x (p +++ q)
 Step p   +++ Step q    = Step (p +++ q)
 
+instance Functor ClockEmit where
+  fmap f Stop        = Stop
+  fmap f (Step x)    = Step (fmap f x)
+  fmap f (Emit x xs) = Emit (f x) (fmap f xs)
+
+instance Applicative ClockEmit where
+  pure x = Emit x Stop
+  Stop        <*> _    = Stop
+  _           <*> Stop = Stop
+  (Step f)    <*> x    = Step (f <*> x)
+  (Emit f fs) <*> x    = (f <$> x) +++ (fs <*> x)
+
 instance Monad ClockEmit where
-  return x     = Emit x Stop
   Stop     >>= k = Stop
   Step m   >>= k = Step (m >>= k)
   Emit x m >>= k = k x +++ (m >>= k)
@@ -221,6 +226,9 @@ test11c = Test "ClockBind obeys Bind/Bind"
 -- Is Foo a comonad?
 
 data Foo a = Foo a a a deriving (Show, Data, Typeable, Eq)
+
+deriveSerial   ''Foo
+deriveArgument ''Foo
 
 {-
 Now perfomed using deriveSerial and deriveArgument
@@ -253,5 +261,9 @@ test12c = Test "Foo obeys Cobind/Cobind"
                       in (cobind f . cobind g) xs == cobind (f . cobind g) xs)
           False 5
 
-deriveSerial   ''Foo
-deriveArgument ''Foo
+suite = [ test1, test2, test3, test4, test5, test6, test7, test8
+        , test9, test10, test11a, test11b, test11c
+        , test12a, test12b, test12c, test13, test14a, test14b ]
+
+main = do mapM_ runTest suite
+          putStrLn "\nSuite: Test suite complete."
